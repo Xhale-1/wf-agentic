@@ -1,0 +1,2 @@
+gh workflow run ci.yml
+gh workflow run cd.yml 
