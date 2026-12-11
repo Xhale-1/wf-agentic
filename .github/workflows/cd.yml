@@ -2,22 +2,53 @@ name: CD
 
 on:
   workflow_dispatch:
-    inputs:
-      digest:
-        description: 'CI image digest (sha256:...)'
-        required: true
-        type: string
 
 permissions:
   contents: read
   packages: read
+  actions: read
 
 concurrency:
   group: wf-vps-deploy
   cancel-in-progress: false
 
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.metadata.outputs.image }}
+    steps:
+      - name: Find successful CI
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RUN_ID=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml \
+            --branch main --status success --limit 1 --json databaseId \
+            --jq '.[0].databaseId // empty')
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "No successful CI on main"; exit 1; }
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+      - name: Download CI metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: wf-image-info
+          run-id: ${{ steps.ci.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Read image metadata
+        id: metadata
+        env:
+          CI_RUN_ID: ${{ steps.ci.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          IMAGE=$(yq -r '.image.ref' image.yml)
+          [[ "$IMAGE" =~ ^ghcr\.io/xhale-1/wf-agentic@sha256:[a-f0-9]{64}$ ]]
+          test "$(yq -r '.ci.run_id' image.yml)" = "$CI_RUN_ID"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          printf 'CI run: %s\nImage: %s\n' "$CI_RUN_ID" "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
+
   deploy:
+    needs: resolve
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -31,10 +62,10 @@ jobs:
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}
-          DIGEST: ${{ inputs.digest }}
+          WF_IMAGE: ${{ needs.resolve.outputs.image }}
         run: |
           set -euo pipefail
-          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$WF_IMAGE" =~ ^ghcr\.io/xhale-1/wf-agentic@sha256:[a-f0-9]{64}$ ]]
           [[ "$GHCR_USER" =~ ^[a-zA-Z0-9_-]+$ ]]
           : "${VPS_HOST:?}" "${VPS_USER:?}" "${VPS_SSH_KEY:?}" "${VPS_KNOWN_HOSTS:?}"
           umask 077
@@ -42,7 +73,7 @@ jobs:
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/wf_cd
           printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
           trap 'rm -f ~/.ssh/wf_cd' EXIT
-          image="ghcr.io/xhale-1/wf-agentic@$DIGEST"
+          image="$WF_IMAGE"
           compose_b64=$(base64 -w0 compose.yml)
           remote_script=$(cat <<'REMOTE'
           set -euo pipefail
