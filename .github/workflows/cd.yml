@@ -1,0 +1,89 @@
+name: CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: 'CI image digest (sha256:...)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: wf-vps-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Deploy and verify
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$GHCR_USER" =~ ^[a-zA-Z0-9_-]+$ ]]
+          : "${VPS_HOST:?}" "${VPS_USER:?}" "${VPS_SSH_KEY:?}" "${VPS_KNOWN_HOSTS:?}"
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/wf_cd
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          trap 'rm -f ~/.ssh/wf_cd' EXIT
+          image="ghcr.io/xhale-1/wf-agentic@$DIGEST"
+          remote_script=$(cat <<'REMOTE'
+          set -euo pipefail
+          image="$1"
+          registry_user="$2"
+          test "$(uname -m)" = x86_64
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          docker login ghcr.io -u "$registry_user" --password-stdin
+          docker pull "$image"
+          test "$(docker run --rm "$image" wf)" = "wf bootstrap: OK"
+          if docker container inspect wf >/dev/null 2>&1; then
+            test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' wf)" = wf
+            test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' wf)" = wf
+          fi
+          mkdir -p "$HOME/.local/share/wf-deploy"
+          cd "$HOME/.local/share/wf-deploy"
+          if ! docker volume inspect wf-data >/dev/null 2>&1; then
+            docker volume create wf-data
+          fi
+          cat > compose.yml <<EOF
+          services:
+            wf:
+              image: "$image"
+              container_name: wf
+              working_dir: /data
+              restart: unless-stopped
+              volumes:
+                - wf-data:/data
+          volumes:
+            wf-data:
+              external: true
+              name: wf-data
+          EOF
+          docker compose -p wf -f compose.yml up -d --no-deps --pull never wf
+          test "$(docker exec wf wf)" = "wf bootstrap: OK"
+          docker compose -p wf -f compose.yml ps
+          echo "DEPLOY_OK $image"
+          REMOTE
+          )
+          printf '%s\n' "$GHCR_TOKEN" | ssh -i ~/.ssh/wf_cd \
+            -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+            -- "$VPS_USER@$VPS_HOST" \
+            "bash -c $(printf '%q' "$remote_script") -- '$image' '$GHCR_USER'"
