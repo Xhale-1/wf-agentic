@@ -1,0 +1,10 @@
+package application
+import ("fmt";"io";"strings";"github.com/Xhale-1/wf-agentic/core";"github.com/Xhale-1/wf-agentic/internal/storage")
+type App struct{ Store storage.Store }
+func (a App) Init(name string)error{return a.Store.Update(func(g *core.Graph)error{if g.RootID!=""||!core.ValidName(name){return fmt.Errorf("already initialized or invalid name")};g.CreateIssue(name);return nil})}
+func (a App) Add(parent,name string)error{return a.Store.Update(func(g *core.Graph)error{p:=g.Find(parent);if p==nil||!core.ValidName(name){return fmt.Errorf("invalid parent or name")};i:=g.CreateIssue(name);return g.AddRelation(i.ID,p.ID,core.ChildOf)})}
+func (a App) Status(path,status string)error{return a.Store.Update(func(g *core.Graph)error{i:=g.Find(path);if i==nil{return fmt.Errorf("unknown path")};return g.SetStatus(i.ID,core.Status(status))})}
+func (a App) Depends(from,to string)error{return a.Store.Update(func(g *core.Graph)error{f,t:=g.Find(from),g.Find(to);if f==nil||t==nil{return fmt.Errorf("unknown path")};return g.AddRelation(f.ID,t.ID,core.DependsOn)})}
+func (a App) Tree(w io.Writer)error{return a.Store.View(func(g *core.Graph)error{if g.RootID==""{return fmt.Errorf("run wf init first")};var walk func(*core.Issue,string)error;walk=func(i *core.Issue,indent string)error{mark:=map[core.Status]string{core.Todo:"○",core.Active:"●",core.Done:"✓"}[i.Status];if _,e:=fmt.Fprintf(w,"%s%s %s\n",indent,mark,i.Name);e!=nil{return e};for _,c:=range g.Children(i.ID){if e:=walk(c,indent+"  ");e!=nil{return e}};return nil};return walk(g.Issues[g.RootID],"")})}
+func (a App) Relations(w io.Writer)error{return a.Store.View(func(g *core.Graph)error{for _,r:=range g.Relations{if r.Type==core.DependsOn{if _,e:=fmt.Fprintf(w,"%s depends on %s\n",path(g,r.From),path(g,r.To));e!=nil{return e}}};return nil})}
+func path(g *core.Graph,id string)string{var parts []string;for i:=g.Issues[id];i!=nil&&i.ID!=g.RootID;i=g.Parent(i.ID){parts=append([]string{i.Name},parts...)};return "/"+strings.Join(parts,"/")}

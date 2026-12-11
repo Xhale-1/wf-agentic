@@ -1,0 +1,3 @@
+package application
+import ("testing";"bytes";"strings";"github.com/Xhale-1/wf-agentic/internal/storage")
+func TestPersistentTree(t *testing.T){s:=storage.Filesystem{Dir:t.TempDir()};a:=App{Store:s};for _,e:=range []error{a.Init("Projects"),a.Add("/","VPN"),a.Add("/VPN","Base"),a.Add("/VPN/Base","SSH"),a.Add("/VPN/Base","Check"),a.Status("/VPN/Base/SSH","done"),a.Depends("/VPN/Base/Check","/VPN/Base/SSH")}{if e!=nil{t.Fatal(e)}};if a.Add("/VPN","Base")==nil{t.Fatal("duplicate accepted")};if a.Depends("/VPN/Base/SSH","/VPN/Base/Check")==nil{t.Fatal("cycle accepted")};var b bytes.Buffer;if e:=(App{Store:s}).Tree(&b);e!=nil{t.Fatal(e)};if !strings.Contains(b.String(),"      ✓ SSH\n      ○ Check"){t.Fatal(b.String())}}
