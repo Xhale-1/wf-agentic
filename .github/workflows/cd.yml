@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
       - name: Deploy and verify
         shell: bash
         env:
@@ -42,10 +43,12 @@ jobs:
           printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
           trap 'rm -f ~/.ssh/wf_cd' EXIT
           image="ghcr.io/xhale-1/wf-agentic@$DIGEST"
+          compose_b64=$(base64 -w0 compose.yml)
           remote_script=$(cat <<'REMOTE'
           set -euo pipefail
           image="$1"
           registry_user="$2"
+          export WF_IMAGE="$image"
           test "$(uname -m)" = x86_64
           export DOCKER_CONFIG
           DOCKER_CONFIG=$(mktemp -d)
@@ -59,23 +62,8 @@ jobs:
           fi
           mkdir -p "$HOME/.local/share/wf-deploy"
           cd "$HOME/.local/share/wf-deploy"
-          if ! docker volume inspect wf-data >/dev/null 2>&1; then
-            docker volume create wf-data
-          fi
-          cat > compose.yml <<EOF
-          services:
-            wf:
-              image: "$image"
-              container_name: wf
-              working_dir: /data
-              restart: unless-stopped
-              volumes:
-                - wf-data:/data
-          volumes:
-            wf-data:
-              external: true
-              name: wf-data
-          EOF
+          printf '%s' "$3" | base64 -d > compose.yml
+          docker compose -p wf -f compose.yml config -q
           docker compose -p wf -f compose.yml up -d --no-deps --pull never wf
           test "$(docker exec wf wf)" = "wf bootstrap: OK"
           docker compose -p wf -f compose.yml ps
@@ -86,4 +74,4 @@ jobs:
             -o IdentitiesOnly=yes -o BatchMode=yes \
             -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
             -- "$VPS_USER@$VPS_HOST" \
-            "bash -c $(printf '%q' "$remote_script") -- '$image' '$GHCR_USER'"
+            "bash -c $(printf '%q' "$remote_script") -- '$image' '$GHCR_USER' '$compose_b64'"

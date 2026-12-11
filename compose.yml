@@ -1,0 +1,11 @@
+services:
+  wf:
+    image: ${WF_IMAGE:?WF_IMAGE is required}
+    container_name: wf
+    working_dir: /data
+    restart: unless-stopped
+    volumes:
+      - wf-data:/data
+volumes:
+  wf-data:
+    name: wf-data
