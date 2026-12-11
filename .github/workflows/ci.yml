@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
 jobs:
   build:
@@ -32,3 +33,57 @@ jobs:
           name: wf-linux-amd64
           path: dist/wf
           if-no-files-found: error
+          retention-days: 7
+      - name: Build and test container
+        run: |
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "io.wf.ci.run-id=$GITHUB_RUN_ID" \
+            --label "io.wf.ci.run-attempt=$GITHUB_RUN_ATTEMPT" \
+            -t wf:ci .
+          test "$(docker run --rm wf:ci wf)" = "wf bootstrap: OK"
+      - name: Login to GHCR
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish image and write metadata
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker tag wf:ci "$image:$tag"
+          docker push "$image:$tag"
+          digest="$(docker buildx imagetools inspect "$image:$tag" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          for alias in "sha-$GITHUB_SHA" latest; do
+            docker tag wf:ci "$image:$alias"
+            docker push "$image:$alias"
+          done
+          cat > image.yml <<EOF
+          image:
+            registry: ghcr.io
+            repository: "${GITHUB_REPOSITORY,,}"
+            tag: "$tag"
+            digest: "$digest"
+            ref: "$image@$digest"
+            platform: linux/amd64
+          git:
+            commit: "$GITHUB_SHA"
+          ci:
+            run_id: "$GITHUB_RUN_ID"
+            run_attempt: "$GITHUB_RUN_ATTEMPT"
+            run_url: "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          EOF
+      - name: Upload image metadata
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wf-image-info
+          path: image.yml
+          if-no-files-found: error
+          retention-days: 7
