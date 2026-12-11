@@ -72,6 +72,8 @@ jobs:
             digest: "$digest"
             ref: "$image@$digest"
             platform: linux/amd64
+            web_url: "$GITHUB_SERVER_URL/users/${GITHUB_REPOSITORY_OWNER}/packages/container/package/${GITHUB_REPOSITORY#*/}"
+            versions_url: "$GITHUB_SERVER_URL/users/${GITHUB_REPOSITORY_OWNER}/packages/container/package/${GITHUB_REPOSITORY#*/}/versions"
           git:
             commit: "$GITHUB_SHA"
           ci:
@@ -79,6 +81,8 @@ jobs:
             run_attempt: "$GITHUB_RUN_ATTEMPT"
             run_url: "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           EOF
+          package_url="$GITHUB_SERVER_URL/users/${GITHUB_REPOSITORY_OWNER}/packages/container/package/${GITHUB_REPOSITORY#*/}"
+          printf '## Published Docker image\n\n[Open package](%s) · [Versions](%s/versions)\n\nTag: `%s`\n\nDigest: `%s`\n' "$package_url" "$package_url" "$tag" "$digest" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload image metadata
         if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
